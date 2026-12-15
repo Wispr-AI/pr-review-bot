@@ -68,6 +68,16 @@ def test_message_limits_and_no_arbitrary_links():
             render(rows)
 
 
+def test_mixed_sections_show_revision_before_waiting_rows():
+    message = render([row(), row(2, kind="merge")])
+    ready, merge, waiting, _, draft = message["blocks"]
+    assert "Ready to merge" in ready["text"]["text"]
+    assert "1234567" in merge["text"]["text"]
+    assert merge["accessory"]["text"]["text"] == "Merge PR"
+    assert "Waiting for approval" in waiting["text"]["text"]
+    assert draft["accessory"]["value"] == "offer-1"
+
+
 def test_missing_offer_never_exposes_a_button():
     message = render([row(offer_id=None)])
     assert "accessory" not in message["blocks"][-1]

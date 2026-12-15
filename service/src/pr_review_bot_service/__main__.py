@@ -15,14 +15,20 @@ from .worker import Worker, heartbeat
 
 def executor(cfg, stop):
     with database.exclusive(cfg), ThreadPoolExecutor(max_workers=1) as owner:
-        db = owner.submit(Store, cfg).result()
+        store_type, worker_type, client_type = Store, Worker, GitHub
+        if cfg.get("merge_manifest_file"):
+            from .merge import MergeGitHub
+            from .merge_delivery import MergeStore, MergeWorker
+
+            store_type, worker_type, client_type = MergeStore, MergeWorker, MergeGitHub
+        db = owner.submit(store_type, cfg).result()
 
         def call(method, *args, **kwargs):
             if callable(method):
                 return owner.submit(method, db, *args, **kwargs).result()
             return owner.submit(getattr(db, method), *args, **kwargs).result()
 
-        worker = Worker(cfg, GitHub(cfg), call, stop)
+        worker = worker_type(cfg, client_type(cfg), call, stop)
         with ipc.server(cfg, call) as listener:
             io = Thread(target=listener.serve_forever, daemon=True)
             work = Thread(target=worker.run, daemon=True)

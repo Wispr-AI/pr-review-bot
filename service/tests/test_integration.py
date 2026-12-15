@@ -50,6 +50,7 @@ def test_slack_to_github(tmp_path, env, bridge, monkeypatch):  # noqa: F811
             try:
                 bridge.call = partial(ipc.rpc, cfg)
                 bridge.step()
+                assert worker.refresh()
                 bridge.step()
                 slack = bridge.web.chat_postMessage.call_args.kwargs
                 button = slack["blocks"][-1]["accessory"]

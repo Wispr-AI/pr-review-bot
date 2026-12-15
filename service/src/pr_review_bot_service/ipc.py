@@ -9,8 +9,8 @@ from socketserver import StreamRequestHandler, UnixStreamServer
 MAX = 65536
 FIELDS = {
     "admit_action": set("envelope_id offer_id kind team user app channel ts".split()),
-    "claim_notification": set(),
-    "validate_notification": {"id", "version"},
+    "claim_notification": {"team", "app"},
+    "validate_notification": {"id", "version", "team", "app"},
     "complete_notification": set("id version channel ts result".split()),
     "verify_user": {"user", "active", "nonce"},
     "health": {"connected"},
@@ -73,6 +73,10 @@ def dispatch(db, req):
             continue
         elif not isinstance(v, str) or not 0 < len(v) <= 255:
             raise ValueError
+    if op in ("claim_notification", "validate_notification"):
+        for key in ("team", "app"):
+            if data.pop(key) != db.cfg[key]:
+                raise PermissionError("Slack identity mismatch")
     if op == "admit_action":
         result = db.admit(data)
         if result["status"] == "refused":

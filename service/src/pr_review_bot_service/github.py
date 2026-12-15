@@ -118,6 +118,9 @@ class GitHub:
         self._priority = False
         self._remaining = 250
 
+    def resume_scan(self):
+        self._priority = False
+
     def begin_priority(self):
         self._priority = True
 

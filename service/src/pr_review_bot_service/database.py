@@ -105,6 +105,7 @@ def copy_database(cfg, source, dest, *, reset=False):
                     db.execute(
                         "UPDATE actions SET state='uncertain' WHERE state IN ('accepted','dispatching')"
                     )
+                    db.execute("UPDATE messages SET state='uncertain' WHERE state='sending'")
                     db.execute(
                         "UPDATE messages SET state='retired',leased=NULL WHERE state!='uncertain'"
                     )

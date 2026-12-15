@@ -132,7 +132,7 @@ class Transport:
             raise
 
     def step(self) -> None:
-        job = self.call("claim_notification", {})
+        job = self.call("claim_notification", {k: self.config[k] for k in ("team", "app")})
         if not job:
             return
         if "verify_user" in job:
@@ -187,6 +187,7 @@ class Transport:
             if self.stop.is_set() or not self.verified.is_set():
                 return {"result": "retry"}
             lease = {"id": job["id"], "version": job["version"]}
+            lease.update(team=self.config["team"], app=self.config["app"])
             if self.call("validate_notification", lease).get("valid") is not True:
                 return {"result": "retry"}
             now = time.monotonic()

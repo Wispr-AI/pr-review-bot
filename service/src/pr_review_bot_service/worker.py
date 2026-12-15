@@ -51,6 +51,7 @@ def cleanup(db):
 class Worker:
     def __init__(self, cfg, github, call, stop):
         self.cfg, self.github, self.call, self.stop = cfg, github, call, stop
+        self.refresh_paused = False
 
     def review(self, pr, offer):
         return (
@@ -121,8 +122,37 @@ class Worker:
             finish("succeeded", "confirmed", request)
         return True
 
+    def refresh(self):
+        if self.refresh_paused:
+            return False
+        work = self.call("next_refresh")
+        if not work:
+            return False
+        mid, numbers = work
+        self.github.resume_scan()
+        snapshots = []
+        for number in numbers:
+            if self.stop.is_set() or self.call("next_action"):
+                return False
+            try:
+                pr = self.decorate(self.github.snapshot(number))
+                snapshots.append({**pr, "observed": self.call("now")})
+            except BudgetExceeded:
+                self.refresh_paused = True
+                if snapshots:
+                    self.call("refreshed", mid, snapshots)
+                self.call("incomplete_scan")
+                return False
+            except Exception:
+                self.call("invalidate", number)
+                self.call("incomplete_scan")
+        self.call("refreshed", mid, snapshots)
+        return True
+
     def scan(self):
         self.github.begin_scan()
+        self.refresh_paused = False
+        self.refresh()  # Reserve the first reads for a group deferred by the previous budget.
         control = self.call("control")
         page, offset = control["page"], control["offset_in_page"]
         batch = []
@@ -160,7 +190,10 @@ class Worker:
                         read(n)
                     offset += 1
                 page, offset = (page + 1 if more else 0), 0
+            visited = {pr["number"] for pr in batch}
             for n in self.call(missing):
+                if n in visited:
+                    continue
                 if self.stop.is_set() or self.call("next_action"):
                     flush()
                     return False
@@ -188,6 +221,8 @@ class Worker:
             if time.monotonic() >= due:
                 due = time.monotonic() + 300
                 self.scan()
+            elif not self.refresh():
+                self.stop.wait(0.5)
             self.stop.wait(0.25)
 
 

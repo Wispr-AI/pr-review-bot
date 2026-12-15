@@ -166,3 +166,42 @@ def test_failed_commit_rolls_back_admission(env):
     db.db.set_authorizer(None)
     assert not db.next_action()
     assert db.admit(data)["status"] == "accepted"
+
+
+def test_unsent_cohort_removal_releases_intent(env):
+    db, now, cfg = env
+    now[0] += 5
+    db.observe([snapshot()])
+    path = Path(cfg["switches_path"])
+    original = path.read_text()
+    path.write_text(json.dumps(dict(json.loads(original), author_cohort=[])))
+    assert not db.claim()
+    path.write_text(original)
+    db.observe([snapshot()])
+    assert db.claim()["rows"][0]["offer_id"]
+
+
+def test_rejection_needs_fresh_consent_in_existing_row(env):
+    db, now, cfg = env
+    now[0] += 5
+    first = deliver(db, [snapshot()])
+    assert db.admit(click(first))["status"] == "accepted"
+    db.transition(db.next_action()[0], "rejected", "provider_refused")
+    db.observe([snapshot()])
+    edit = db.claim()
+    assert edit["ts"] == "1.2"
+    assert edit["rows"][0]["offer_id"] and edit["rows"][0]["offer_id"] != click(first)["offer_id"]
+
+
+def test_restore_preserves_inflight_delivery_uncertainty(env):
+    db, now, cfg = env
+    now[0] += 5
+    db.observe([snapshot()])
+    assert db.claim()
+    backup(cfg)
+    db.close()
+    Path(cfg["switches_path"]).write_text("{}")
+    restore(cfg)
+    resumed = Store(cfg, lambda: now[0])
+    assert resumed.metrics()["uncertain"] == 1
+    resumed.close()

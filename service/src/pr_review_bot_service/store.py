@@ -36,6 +36,7 @@ class Store:
         self.incomplete = 0
         self.probe = None
         self.verified = {}
+        self.post_checks = {}
         with self.db:
             self.sql("UPDATE messages SET state='uncertain' WHERE state='sending'")
             self.sql("UPDATE actions SET state='uncertain' WHERE state='dispatching'")
@@ -138,7 +139,7 @@ class Store:
                     """SELECT n.*,m.state AS delivery,m.user,o.id AS oid,o.expires,o.base AS target
                      FROM notifications n JOIN messages m ON m.id=n.message
                      LEFT JOIN offers o ON o.notification=n.id AND o.state IN ('pending','active')
-                     WHERE n.number=? AND (n.status IN ('active','inactive') OR m.state IN ('uncertain','sending'))""",
+                     WHERE n.number=? AND (n.status IN ('active','inactive','rejected') OR m.state IN ('uncertain','sending'))""",
                     (n,),
                 ).fetchall():
                     if row["delivery"] in ("uncertain", "sending"):
@@ -211,6 +212,63 @@ class Store:
                         if active:
                             self.offer(nid, pr, kind)
 
+    def next_refresh(self):
+        # Opening a DM does not authorize posting. Only return work that is due
+        # and can actually be sent, using the same bounded provider budget as scans.
+        now = self.now()
+        self.post_checks = {k: v for k, v in self.post_checks.items() if v > now}
+        if switches(self.cfg).get("notifications_enabled") is not True:
+            return None
+        for m in self.sql(
+            """SELECT id,version FROM messages WHERE state='pending'
+            AND channel IS NOT NULL AND ts IS NULL AND retry_at<=? ORDER BY updated,rowid""",
+            (now,),
+        ):
+            if (m["id"], m["version"]) in self.post_checks:
+                continue
+            numbers = [
+                r[0]
+                for r in self.sql(
+                    """SELECT number FROM notifications
+                WHERE message=? AND status IN ('active','inactive') ORDER BY rowid""",
+                    (m["id"],),
+                )
+            ]
+            if numbers:
+                return m["id"], numbers
+        return None
+
+    def refreshed(self, mid, snapshots):
+        self.observe(snapshots)
+        now = self.now()
+        message = self.one(
+            "SELECT * FROM messages WHERE id=? AND state='pending' AND ts IS NULL", mid
+        )
+        if not message:
+            return
+        # A slow provider must not hold back fresh siblings. Recheck older rows
+        # separately, keeping their existing intent and deduplication key.
+        with self.db:
+            rows = self.sql(
+                """SELECT n.id,p.observed,n.number FROM notifications n JOIN pr_state p USING(number)
+                WHERE n.message=? AND n.status IN ('active','inactive')""",
+                (mid,),
+            ).fetchall()
+            checked = {pr["number"] for pr in snapshots}
+            stale = [r for r in rows if r["number"] not in checked or now - r["observed"] >= 60_000]
+            if stale and len(stale) < len(rows):
+                other = token()
+                self.sql(
+                    "INSERT INTO messages(id,user,channel,updated) VALUES(?,?,?,?)",
+                    (other, message["user"], message["channel"], now),
+                )
+                for r in stale:
+                    self.sql("UPDATE notifications SET message=? WHERE id=?", (other, r["id"]))
+            if len(stale) < len(rows):
+                self.post_checks[mid, message["version"]] = (
+                    min(r["observed"] for r in rows if r not in stale) + 60_000
+                )
+
     def claim(self):
         now = self.now()
         flags = switches(self.cfg)
@@ -237,6 +295,8 @@ class Store:
                 ).fetchall():
                     if recipient(self.cfg, flags, row["author"]) != m["user"]:
                         self.retire(row)
+                        if not m["ts"]:
+                            self.sql("DELETE FROM notifications WHERE id=?", (row["id"],))
                         continue
                     status = row["status"]
                     oid = row["oid"]
@@ -244,8 +304,6 @@ class Store:
                         self.sql("DELETE FROM notifications WHERE id=?", (row["id"],))
                         continue
                     if status in ("active", "inactive"):
-                        if not m["ts"] and now - row["observed"] > 60_000:
-                            stale = True
                         if not self.can_notify(flags, row["kind"]):
                             self.retire(row)
                             stale = True
@@ -273,6 +331,9 @@ class Store:
                 if not rows:
                     self.sql("UPDATE messages SET state='retired' WHERE id=?", (m["id"],))
                     continue
+                if m["channel"] and not m["ts"]:
+                    if self.post_checks.pop((m["id"], m["version"]), 0) <= now:
+                        continue
                 version = m["version"] + 1
                 self.sql(
                     "UPDATE messages SET state='sending',leased=?,version=?,updated=?,dirty=0 WHERE id=?",

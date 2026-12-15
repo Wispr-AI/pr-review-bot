@@ -17,6 +17,9 @@ class FakeGitHub:
     def begin_scan(self):
         pass
 
+    def resume_scan(self):
+        pass
+
     def begin_priority(self):
         pass
 
@@ -103,6 +106,8 @@ def test_stale_lease_and_receipt(env):  # noqa: F811
     job = db.claim()
     receipt = dict(id=job["id"], version=job["version"], channel="D", ts=None, result="opened")
     db.complete(receipt)
+    assert not db.claim()
+    db.refreshed(job["id"], [snapshot()])
     new = db.claim()
     assert new["channel"] == "D" and new["version"] != job["version"]
     db.complete({**receipt, "ts": "1.2", "result": "sent"})
@@ -158,3 +163,54 @@ def test_ambiguous_identity_and_disabled_switches(env):  # noqa: F811
     Path(cfg["switches_path"]).write_text(json.dumps(flags))
     msg = deliver(db, [snapshot()])
     assert msg["rows"][0]["offer_id"] is None
+
+
+@pytest.mark.parametrize("op", ["claim_notification", "validate_notification"])
+def test_mismatched_transport_cannot_read_titles(env, op):  # noqa: F811
+    import time
+
+    db, _, cfg = env
+    data = {"app": cfg["app"], "team": "wrong"}
+    if op == "validate_notification":
+        data.update(id="m", version=1)
+    with pytest.raises(PermissionError):
+        ipc.dispatch(db, dict(v=1, op=op, data=data, deadline=time.monotonic_ns() + 1_000_000_000))
+
+
+def test_slow_scan_rechecks_stale_group_and_releases_fresh_sibling(env):  # noqa: F811
+    db, now, cfg = env
+    now[0] += 5
+    gh = FakeGitHub()
+    gh.list_open = lambda page: ([(1, "7"), (2, "7")], False)
+    reads = []
+
+    def read(n):
+        reads.append(n)
+        now[0] += 61
+        return snapshot(n)
+
+    gh.snapshot = read
+    worker = Worker(cfg, gh, lambda *a, **k: invoke(db, *a, **k), threading.Event())
+    assert worker.scan()
+    assert worker.scan()
+    assert reads == [1, 2, 1, 2]
+    job = db.claim()
+    db.complete(dict(id=job["id"], version=job["version"], result="opened", channel="D", ts=None))
+    assert not db.claim()
+    assert worker.refresh()
+    assert [r["number"] for r in db.claim()["rows"]] == [2]
+    assert worker.refresh()
+    assert [r["number"] for r in db.claim()["rows"]] == [1]
+
+
+def test_approval_during_delivery_drops_only_changed_row(env):  # noqa: F811
+    db, now, cfg = env
+    now[0] += 5
+    db.observe([snapshot(), snapshot(2)])
+    job = db.claim()
+    db.complete(dict(id=job["id"], version=job["version"], result="opened", channel="D", ts=None))
+    gh = FakeGitHub()
+    gh.snapshot = lambda n: snapshot(n, approvals=int(n == 1))
+    worker = Worker(cfg, gh, lambda *a, **k: invoke(db, *a, **k), threading.Event())
+    assert worker.refresh()
+    assert [r["number"] for r in db.claim()["rows"]] == [2]

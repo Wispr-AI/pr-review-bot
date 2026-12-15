@@ -26,7 +26,7 @@ class MergeStore(Store):
         ):
             return super().candidate(pr, flags, now)
         latest = self.one(
-            """SELECT sequence,due FROM notifications
+            """SELECT sequence,due,status FROM notifications
               WHERE number=? AND subject=? AND kind='merge' ORDER BY sequence DESC LIMIT 1""",
             pr["number"],
             pr["head"],
@@ -38,7 +38,9 @@ class MergeStore(Store):
             seq = 1
         else:
             seq = latest["sequence"]
-            if latest["due"] and now >= latest["due"]:
+            if (latest["due"] and now >= latest["due"]) or (
+                restored and not latest["due"] and latest["status"] == "retired"
+            ):
                 seq += 1
         return ("merge", pr["head"], seq)
 

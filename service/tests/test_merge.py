@@ -12,6 +12,7 @@ MERGE = "c" * 40
 RULES = "/rules/branches/main"
 CLASSIC = "/branches/main/protection"
 TREE = "/git/trees/" + BASE
+RESULT = "/git/trees/" + MERGE
 ACTOR = "/collaborators/dev/permission"
 CHECKS = "/commits/" + MERGE + "/check-runs"
 STATUSES = "/commits/" + MERGE + "/statuses"
@@ -100,6 +101,13 @@ def setup(tmp_path, monkeypatch):
             PULL + "/merge": {"merged": True, "sha": "e" * 40},
         }
     )
+    p.data[RESULT] = {
+        "truncated": False,
+        "tree": [
+            dict(p.data[TREE]["tree"][0]),
+            {"path": "docs/notes.md", "type": "blob", "mode": "100644", "sha": "f" * 40},
+        ],
+    }
     manifest = {
         "repo_id": "5",
         "base": "main",
@@ -149,6 +157,10 @@ def test_squash_uses_authorized_sha_and_once_only(setup):
         "deleted",
         "missing_file",
         "unknown_tree",
+        "unknown_candidate",
+        "candidate_workflow_change",
+        "candidate_outside_allowlist",
+        "candidate_mode_change",
         "changed_automation",
         "wrong_revision",
         "retarget",
@@ -208,6 +220,14 @@ def test_denies_unsafe_or_incomplete_evidence(setup, problem):
             p.pull["changed_files"] = 2
         case "unknown_tree":
             p.data[TREE]["truncated"] = True
+        case "unknown_candidate":
+            p.data[RESULT]["truncated"] = True
+        case "candidate_workflow_change":
+            p.data[RESULT]["tree"][0]["sha"] = "9" * 40
+        case "candidate_outside_allowlist":
+            p.data[RESULT]["tree"][1]["path"] = "ops/notes.md"
+        case "candidate_mode_change":
+            p.data[RESULT]["tree"][0]["mode"] = "100755"
         case "changed_automation":
             p.data[TREE]["tree"][0]["sha"] = "a" * 40
         case "wrong_revision":
@@ -245,3 +265,19 @@ def test_unconfirmed_merge_is_not_replayed(setup):
         gh.merge(snapshot)
     assert not isinstance(exc.value, Rejected)
     assert len(p.writes) == 1
+
+
+@pytest.mark.parametrize("problem", ["policy", "checks", "graphql"])
+def test_missing_merge_evidence_is_distinct_from_a_negative_decision(setup, problem):
+    import httpx
+
+    p, gh, snapshot, _, _ = setup
+    if problem == "policy":
+        p.data[CLASSIC] = lambda _: httpx.Response(403)
+    elif problem == "checks":
+        p.data[CHECKS]["total_count"] = 2
+    else:
+        p.data["/graphql"]["errors"] = [{"message": "unknown"}]
+    with pytest.raises(GitHubError):
+        gh.merge_ready(snapshot)
+    assert not p.writes

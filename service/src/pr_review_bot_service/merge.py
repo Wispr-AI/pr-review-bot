@@ -170,14 +170,21 @@ class MergeGitHub(GitHub):
             seen.add(row["filename"])
         if not seen or len(seen) != pull["changed_files"]:
             return False
-        tree = self._read(f"/git/trees/{pull['base']['sha']}", recursive="1")
-        if tree["truncated"] is not False:
+
+        # A base-side rename can move an apparently allowed PR edit into a
+        # protected location. Inspect the actual merge result as well as PR files.
+        def entries(sha):
+            tree = self._read(f"/git/trees/{sha}", recursive="1")
+            if tree["truncated"] is not False:
+                raise GitHubError("incomplete tree")
+            return {e["path"]: (e["mode"], e["sha"]) for e in tree["tree"] if e["type"] != "tree"}
+
+        base = entries(pull["base"]["sha"])
+        candidate = entries(pull["merge_commit_sha"])
+        changed = {p for p in base.keys() | candidate.keys() if base.get(p) != candidate.get(p)}
+        if not changed or any(_matches(p, trusted) or not _matches(p, allowed) for p in changed):
             return False
-        inventory = sorted(
-            [entry["path"], entry["mode"], entry["sha"]]
-            for entry in tree["tree"]
-            if entry["type"] != "tree" and _matches(entry["path"], trusted)
-        )
+        inventory = sorted([p, *entry] for p, entry in base.items() if _matches(p, trusted))
         return bool(inventory) and _digest(inventory) == manifest["trusted_sha256"]
 
     def _checks(self, pull, manifest):
@@ -212,10 +219,10 @@ class MergeGitHub(GitHub):
             json={"query": query, "variables": {"id": pull["node_id"]}},
         )
         if response.status_code != 200:
-            return False
+            raise GitHubError("queue and stack evidence unavailable")
         payload = response.json()
         if payload.get("errors") or payload["data"]["rateLimit"]["remaining"] <= 0:
-            return False
+            raise GitHubError("incomplete GraphQL evidence")
         node = payload["data"]["node"]
         return (
             node["id"] == pull["node_id"]
@@ -307,12 +314,12 @@ class MergeGitHub(GitHub):
             AttributeError,
             jwt.PyJWTError,
         ):
-            return False
+            raise GitHubError("merge evidence unavailable") from None
 
     def merge(self, snapshot):
         try:
             eligible = self.merge_ready(snapshot)
-        except BudgetExceeded:
+        except GitHubError:
             raise Rejected("merge evidence unavailable") from None
         if not eligible:
             raise Rejected("merge no longer eligible")

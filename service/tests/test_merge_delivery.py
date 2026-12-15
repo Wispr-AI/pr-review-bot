@@ -86,3 +86,63 @@ def test_merge_click_revalidates_revision_and_target(mergedb, changes):
         assert provider.merge.call_args.args[0]["head"] == "a" * 40
     assert db.admit(data)["status"] == "duplicate"
     assert not worker.action()
+
+
+@pytest.mark.parametrize("state", ["pending", "sending", "uncertain", "sent"])
+def test_restore_quarantines_ambiguous_sends_and_resumes_others(mergedb, state, monkeypatch):
+    from pr_review_bot_service.database import backup, restore
+
+    db, clock = mergedb
+    cfg = db.cfg
+    monkeypatch.setattr("time.time", lambda: clock[0])
+    db.observe([eligible()])
+    if state != "pending":
+        job = db.claim()
+        if state != "sending":
+            db.complete(
+                dict(id=job["id"], version=job["version"], result=state, channel="D", ts="1.2")
+            )
+    backup(cfg)
+    db.close()
+    flags = Path(cfg["switches_path"])
+    enabled = flags.read_text()
+    flags.write_text("{}")
+    restore(cfg)
+    flags.write_text(enabled)
+    restored = MergeStore(cfg, lambda: clock[0])
+    clock[0] += 7199
+    restored.observe([eligible()])
+    assert not restored.claim()
+    clock[0] += 1
+    restored.observe([eligible()])
+    assert bool(restored.claim()) == (state in ("pending", "sent"))
+    restored.close()
+
+
+def test_merge_read_failure_does_not_advance_sweep_or_post(mergedb):
+    from threading import Event
+
+    from test_worker import FakeGitHub, invoke
+
+    from pr_review_bot_service.github import GitHubError
+    from pr_review_bot_service.merge_delivery import MergeWorker
+
+    db, clock = mergedb
+    gh = FakeGitHub()
+    gh.pr = eligible()
+    gh.merge_ready = lambda pr: True
+    worker = MergeWorker(db.cfg, gh, lambda *a, **k: invoke(db, *a, **k), Event())
+    assert worker.scan()
+    msg = db.claim()
+    db.complete(dict(id=msg["id"], version=msg["version"], result="opened", channel="D", ts=None))
+    clock[0] += 5
+
+    def failed(pr):
+        raise GitHubError("missing evidence")
+
+    gh.merge_ready = failed
+    assert worker.refresh()
+    assert not db.claim()
+    assert not worker.scan()
+    assert db.metrics()["sweep_age"] == 5
+    assert db.metrics()["incomplete_scans"] > 0

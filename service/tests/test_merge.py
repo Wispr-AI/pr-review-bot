@@ -446,3 +446,63 @@ def test_reviewed_exceptions_still_require_every_ruleset_check(setup):
     p.data[CHECKS]["total_count"] = 2
     assert gh.merge_ready(snapshot)
     assert not p.writes
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        None,
+        "missing",
+        "wrong_creator",
+        "wrong_integration",
+        "unbound",
+        "human",
+        "older_green",
+        "unexpected_run",
+        "missing_creator_pin",
+        "missing_app_pin",
+        "mixed_revisions",
+    ],
+)
+def test_app_bound_commit_status(setup, problem):
+    p, gh, snapshot, manifest, path = reviewed_policy(setup)
+    required = {"context": "ownership", "integration_id": 42}
+    p.data[RULES][0]["parameters"]["required_status_checks"].append(required)
+    issuer = {"status_app_id": 42, "creator_id": 80}
+    manifest["checks"]["ownership"] = issuer
+    status = {"context": "ownership", "state": "success", "creator": {"type": "Bot", "id": 80}}
+    p.data[STATUSES].append(status)
+    match problem:
+        case "missing":
+            p.data[STATUSES].remove(status)
+        case "wrong_creator":
+            status["creator"]["id"] = 81
+        case "wrong_integration":
+            required["integration_id"] = 41
+        case "unbound":
+            required["integration_id"] = None
+        case "human":
+            status["creator"]["type"] = "User"
+        case "older_green":
+            p.data[STATUSES].insert(0, dict(status, state="failure"))
+        case "unexpected_run":
+            p.data[CHECKS]["check_runs"].append(
+                dict(p.data[CHECKS]["check_runs"][0], name="ownership")
+            )
+            p.data[CHECKS]["total_count"] = 2
+        case "missing_creator_pin":
+            del issuer["creator_id"]
+        case "missing_app_pin":
+            del issuer["status_app_id"]
+        case "mixed_revisions":
+            p.data[STATUSES].remove(status)
+            p.data[STATUSES.replace(MERGE, SHA)] = [status]
+    pin_policy(p, manifest, path)
+    if problem is None:
+        assert gh.merge_ready(snapshot)
+        assert gh.merge(snapshot) == "req"
+        assert len(p.writes) == 1
+    else:
+        with pytest.raises(Rejected):
+            gh.merge(snapshot)
+        assert not p.writes

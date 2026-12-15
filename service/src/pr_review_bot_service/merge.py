@@ -6,7 +6,9 @@ and effects (nonempty list including unfiltered automation). allowed_paths and
 trusted_paths are exact paths or slash-terminated directory prefixes. Include
 .github/ and all dependent automation/config in trusted_paths. These are never
 admissible changes. checks maps required names to positive integer app_id
-(check run), creator_id (legacy status), or both. Include ownership checks.
+(check run), creator_id (legacy status), or both. Pair status_app_id with
+creator_id for a legacy Bot status bound to a specific integration in policy.
+Include ownership checks.
 
 Digests use compact, sorted-key JSON and SHA-256. trusted_sha256 covers sorted
 [path, mode, sha] entries for all matching non-tree objects at the target.
@@ -58,13 +60,21 @@ def _required_checks(classic, rules, approved):
                 return False
         elif kind not in {"deletion", "non_fast_forward", "required_linear_history", "creation"}:
             return False
+    bound = set()
     for name, source in sources:
         contexts.add(name)
-        if name not in approved or (
-            source not in (None, -1) and approved[name].get("app_id") != source
-        ):
+        if name not in approved:
             return False
-    return bool(approved) and contexts.issubset(approved)
+        if source not in (None, -1):
+            expected = approved[name]
+            if expected.get("app_id", expected.get("status_app_id")) != source:
+                return False
+            bound.add(name)
+    return (
+        bool(approved)
+        and contexts.issubset(approved)
+        and all("status_app_id" not in spec or name in bound for name, spec in approved.items())
+    )
 
 
 def _passing(sha, runs, statuses, checks):
@@ -73,7 +83,12 @@ def _passing(sha, runs, statuses, checks):
     for row in statuses:
         newest.setdefault(row["context"], row)
     for name, expected in checks.items():
-        if not expected or not expected.keys() <= {"app_id", "creator_id"}:
+        # A legacy status exposes its creator, not an App ID. _required_checks
+        # verifies its integration binding separately against branch policy.
+        if "status_app_id" in expected:
+            if expected.keys() != {"status_app_id", "creator_id"}:
+                return False
+        elif not expected or not expected.keys() <= {"app_id", "creator_id"}:
             return False
         if not all(type(v) is int and v > 0 for v in expected.values()):
             return False
@@ -84,7 +99,9 @@ def _passing(sha, runs, statuses, checks):
         ):
             return False
         if status and (
-            status["state"] != "success" or status["creator"]["id"] != expected["creator_id"]
+            status["state"] != "success"
+            or status["creator"]["id"] != expected["creator_id"]
+            or ("status_app_id" in expected and status["creator"].get("type") != "Bot")
         ):
             return False
         for run in matching:

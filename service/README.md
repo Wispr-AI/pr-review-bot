@@ -68,6 +68,17 @@ can still change between validation and GitHub accepting the merge. Require revi
 enforcement or explicit acceptance of those races and all downstream effects before
 enabling this feature. Disabling a switch cannot cancel a dispatched operation.
 
+### Required check publishers
+
+For each name in `checks`, pin `app_id` for a check run or `creator_id`
+for a commit status. Providing both requires both results. If the branch
+requires a particular App but the App publishes a commit status, use
+`{"status_app_id": 42, "creator_id": 80}` (example IDs). The first ID must
+match the branch rule's integration. The newest status must come from the
+specified Bot account and succeed. The status API does not expose an App ID,
+so independently verify the App-to-Bot mapping before approval. A same-name
+check run cannot satisfy this status requirement.
+
 ### Reviewed branch exceptions
 
 By default the executor requires admin enforcement and empty bypass lists.

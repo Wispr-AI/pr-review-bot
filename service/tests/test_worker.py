@@ -214,3 +214,32 @@ def test_approval_during_delivery_drops_only_changed_row(env):  # noqa: F811
     worker = Worker(cfg, gh, lambda *a, **k: invoke(db, *a, **k), threading.Event())
     assert worker.refresh()
     assert [r["number"] for r in db.claim()["rows"]] == [2]
+
+
+def test_incomplete_round_survives_budget_pause_and_restart(env):  # noqa: F811
+    from pr_review_bot_service.github import BudgetExceeded, GitHubError
+    from pr_review_bot_service.store import Store
+
+    db, now, cfg = env
+    gh = FakeGitHub()
+    gh.list_open = lambda page: ([(1, "7"), (2, "7")], False)
+
+    def failed(n):
+        if n == 1:
+            raise GitHubError("incomplete evidence")
+        raise BudgetExceeded("pause")
+
+    gh.snapshot = failed
+    worker = Worker(cfg, gh, lambda *a, **k: invoke(db, *a, **k), threading.Event())
+    assert not worker.scan()
+    assert db.control()["offset_in_page"] == 1
+    db.close()
+    db = Store(cfg, lambda: now[0])
+    try:
+        gh.snapshot = snapshot
+        assert not worker.scan()
+        assert db.control()["last_sweep"] is None
+        assert worker.scan()
+        assert db.control()["last_sweep"] == db.now()
+    finally:
+        db.close()

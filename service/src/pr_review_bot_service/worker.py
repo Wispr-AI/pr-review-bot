@@ -156,13 +156,15 @@ class Worker:
         control = self.call("control")
         page, offset = control["page"], control["offset_in_page"]
         batch = []
-        complete = True
+        complete = not control["round_incomplete"]
 
         def flush():
             if batch:
                 self.call("observe", batch)
                 batch.clear()
-            self.call(progress, page=page, offset_in_page=offset)
+            self.call(
+                progress, page=page, offset_in_page=offset, round_incomplete=int(not complete)
+            )
 
         def read(number):
             nonlocal complete
@@ -204,7 +206,7 @@ class Worker:
             log.warning("Scan interrupted")
             return False
         flush()
-        fields = dict(page=1, offset_in_page=0, round=control["round"] + 1)
+        fields = dict(page=1, offset_in_page=0, round=control["round"] + 1, round_incomplete=0)
         if complete:
             fields["last_sweep"] = self.call("now")
         else:

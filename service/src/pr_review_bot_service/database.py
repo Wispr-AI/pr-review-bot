@@ -11,7 +11,7 @@ from .config import switches
 SCHEMA = """
 CREATE TABLE control(id INTEGER PRIMARY KEY CHECK(id=1), schema_version INTEGER, generation TEXT,
  repo TEXT, team TEXT, app TEXT, page INTEGER DEFAULT 1, offset_in_page INTEGER DEFAULT 0,
- round INTEGER DEFAULT 1, last_sweep INTEGER, restored INTEGER DEFAULT 0);
+ round INTEGER DEFAULT 1, round_incomplete INTEGER DEFAULT 0, last_sweep INTEGER, restored INTEGER DEFAULT 0);
 CREATE TABLE pr_state(number INTEGER PRIMARY KEY, author TEXT, head TEXT, base TEXT,
  period TEXT, ready_since INTEGER, approvals INTEGER, observed INTEGER, closed INTEGER, seen INTEGER);
 CREATE TABLE messages(id TEXT PRIMARY KEY, user TEXT, channel TEXT, ts TEXT, version INTEGER DEFAULT 1,
@@ -98,7 +98,7 @@ def copy_database(cfg, source, dest, *, reset=False):
             if reset:
                 with db:
                     db.execute(
-                        "UPDATE control SET generation=?,restored=?,page=1,offset_in_page=0,last_sweep=NULL",
+                        "UPDATE control SET generation=?,restored=?,page=1,offset_in_page=0,round_incomplete=0,last_sweep=NULL",
                         (token(), int(time.time() * 1000)),
                     )
                     db.execute("UPDATE offers SET state='invalidated'")

@@ -17,6 +17,7 @@ class Section(NamedTuple):
 
 # Insertion order is the presentation order. The same keys allowlist inbound actions.
 SECTIONS = {
+    "merge": Section("Ready to merge", "Merge PR", "Merged"),
     "draft": Section("Waiting for approval", "Convert to draft", "Converted to draft", HINT),
 }
 RESULTS = {
@@ -35,6 +36,8 @@ def _text(text: str) -> dict:
 
 
 def _detail(row: dict) -> str:
+    if row["kind"] == "merge":
+        return f"`{row['head'][:8]}`"
     start = row["ready_since"]
     fallback = datetime.fromtimestamp(start, UTC).strftime("%Y-%m-%d %H:%M UTC")
     return f"Ready since <!date^{start}^{{date_short_pretty}} at {{time}}|{fallback}>"

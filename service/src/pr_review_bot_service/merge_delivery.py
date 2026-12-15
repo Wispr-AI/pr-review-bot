@@ -28,12 +28,14 @@ class MergeStore(Store):
             return super().candidate(pr, flags, now)
         if not pr["open"] or pr["draft"] or not self.can_notify(flags, kind):
             return super().candidate(pr, flags, now)
+        # Both buttons share one sequence for this head. Each approval change
+        # needs a new row, even when returning to a recently retired kind.
         latest = self.one(
-            """SELECT sequence,due,status FROM notifications
-              WHERE number=? AND subject=? AND kind=? ORDER BY sequence DESC LIMIT 1""",
+            """SELECT kind,sequence,due,status FROM notifications
+              WHERE number=? AND subject=? AND kind IN ('merge','github')
+              ORDER BY sequence DESC LIMIT 1""",
             pr["number"],
             pr["head"],
-            kind,
         )
         restored = self.control()["restored"]
         if restored and now < restored + INTERVAL:
@@ -42,8 +44,10 @@ class MergeStore(Store):
             seq = 1
         else:
             seq = latest["sequence"]
-            if (latest["due"] and now >= latest["due"]) or (
-                restored and not latest["due"] and latest["status"] == "retired"
+            if (
+                latest["kind"] != kind
+                or (latest["due"] and now >= latest["due"])
+                or (restored and not latest["due"] and latest["status"] == "retired")
             ):
                 seq += 1
         return (kind, pr["head"], seq)

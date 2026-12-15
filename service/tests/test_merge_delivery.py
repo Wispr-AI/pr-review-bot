@@ -239,3 +239,50 @@ def test_link_is_read_only_even_with_unknown_action_switch(mergedb):
     db.observe([snapshot(github_ready=False)])
     assert db.claim()["rows"][0]["status"] == "retired"
     assert db.claim()["rows"][0]["kind"] == "draft"
+
+
+@pytest.mark.parametrize("first_kind", ["merge", "github"])
+def test_approval_changes_do_not_reuse_a_retired_sequence(mergedb, first_kind):
+    from pr_review_bot_service.blocks import render
+
+    db, clock = mergedb
+    other_kind = "merge" if first_kind == "github" else "github"
+    states = {"merge": eligible(), "github": snapshot(github_ready=True)}
+    labels = {"merge": "Merge PR", "github": "Merge on GitHub"}
+    offers = set()
+    for index, kind in enumerate((first_kind, other_kind, first_kind, other_kind)):
+        clock[0] += 300
+        db.observe([states[kind]])
+        if index:
+            edit = db.claim()
+            assert edit["ts"] == f"{index}.1" and edit["rows"][0]["status"] == "retired"
+            db.complete(
+                dict(
+                    id=edit["id"],
+                    version=edit["version"],
+                    result="sent",
+                    channel="D",
+                    ts=edit["ts"],
+                )
+            )
+        message = db.claim()
+        assert message and message["ts"] is None
+        (row,) = message["rows"]
+        assert row["kind"] == kind
+        assert render([row])["blocks"][1]["accessory"]["text"]["text"] == labels[kind]
+        if kind == "merge":
+            assert row["offer_id"] and row["offer_id"] not in offers
+            offers.add(row["offer_id"])
+        else:
+            assert row["offer_id"] is None
+        db.complete(
+            dict(
+                id=message["id"],
+                version=message["version"],
+                result="sent",
+                channel="D",
+                ts=f"{index + 1}.1",
+            )
+        )
+        db.observe([states[kind]])
+        assert not db.claim()

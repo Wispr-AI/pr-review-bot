@@ -38,7 +38,7 @@ def executor(cfg, stop):
                 while not stop.is_set():
                     if not work.is_alive() or not io.is_alive():
                         raise RuntimeError("Worker stopped")
-                    heartbeat(cfg, call)
+                    heartbeat(cfg, call, worker.github.throttles)
                     stop.wait(10)
             finally:
                 stop.set()

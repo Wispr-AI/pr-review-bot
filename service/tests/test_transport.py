@@ -208,6 +208,7 @@ def test_provider_rate_limit_defers_without_holding_claim(bridge):
     bridge.web.chat_postMessage.side_effect = SlackApiError("rate limit", response)
     result = deliver(bridge)
     assert result["result"] == "retry" and result["retry_after"] == 37
+    assert bridge.throttles == 1
     assert deliver(bridge, channel="D2")["result"] == "retry"
     bridge.web.chat_postMessage.assert_called_once()
 

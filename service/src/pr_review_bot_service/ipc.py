@@ -13,7 +13,7 @@ FIELDS = {
     "validate_notification": {"id", "version", "team", "app"},
     "complete_notification": set("id version channel ts result".split()),
     "verify_user": {"user", "active", "nonce"},
-    "health": {"connected"},
+    "health": {"connected", "slack_throttles", "admission_ms"},
 }
 
 
@@ -66,7 +66,7 @@ def dispatch(db, req):
         if key in {"connected", "active"}:
             if type(v) is not bool:
                 raise ValueError
-        elif key in {"version", "retry_after"}:
+        elif key in {"version", "retry_after", "slack_throttles", "admission_ms"}:
             if type(v) is not int or not 0 <= v < 2**63:
                 raise ValueError
         elif op == "complete_notification" and key in {"channel", "ts"} and v is None:

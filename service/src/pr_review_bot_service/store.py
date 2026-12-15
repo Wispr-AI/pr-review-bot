@@ -32,6 +32,8 @@ class Store:
         self.titles = {}
         self.generation = self.control()["generation"]
         self.connected_at = 0
+        self.admission_ms = self.slack_throttles = 0
+        self.outcomes = dict(succeeded=0, rejected=0, changed=0)
         self.refused = 0
         self.incomplete = 0
         self.probe = None
@@ -547,11 +549,14 @@ class Store:
                 )
                 self.touch(row["message"])
             self.audit(action["id"], row, reason, request_id)
+        if terminal:
+            self.outcomes[state] += 1
         return True
 
     def metrics(self):
         now = self.now()
         last = self.control()["last_sweep"]
+        oldest = self.one(f"SELECT min(accepted) FROM actions WHERE state IN {BUSY}")[0]
         return dict(
             timestamp=now // 1000,
             connected=bool(self.connected_at and now - self.connected_at < 60_000),
@@ -561,6 +566,10 @@ class Store:
             + self.one("SELECT count(*) FROM messages WHERE state='uncertain'")[0],
             incomplete_scans=self.incomplete,
             refused=self.refused,
+            oldest_seconds=max(0, (now - oldest) // 1000) if oldest is not None else 0,
+            admission_ms=self.admission_ms,
+            slack_throttles=self.slack_throttles,
+            **self.outcomes,
         )
 
     def incomplete_scan(self):
@@ -576,5 +585,7 @@ class Store:
             self.sql("UPDATE pr_state SET observed=0 WHERE number=?", (number,))
 
     def health(self, data):
+        self.admission_ms = data["admission_ms"]
+        self.slack_throttles = data["slack_throttles"]
         self.connected_at = self.now() if data["connected"] else 0
         return self.metrics()

@@ -46,3 +46,24 @@ writer, disable all effects and retain the old state and sidecars separately.
 Restore invalidates offers and quarantines unfinished writes. Operators must resolve
 uncertain deliveries against the provider before allowing another attempt. A timeout
 never grants permission to write again. Retain the database across code rollbacks.
+
+## Optional merge reminders
+
+Only the executor accepts `merge_manifest_file`. Omitting it keeps the reminder-only
+client and its narrow App grant. Setting it selects a client that also requests
+Contents write and Checks, Commit statuses and Administration read. Review those
+grants separately. Keep this file private and read-only. See the module docstring
+in [merge.py](src/pr_review_bot_service/merge.py) for the required policy, check
+issuers, automation inventory, approved effects, paths and digest formats.
+
+Set `merge_enabled` only for an approved cohort and manifest. An eligible head
+appears in a fresh grouped DM on discovery and every two hours from the last
+confirmed post. Only the latest offer is valid. The Merge PR button also requires
+`github_writes_enabled`. A click authorizes one direct squash of the indicated
+head. A new revision requires new consent. Queues, stacks, unknown restrictions,
+incomplete evidence and changes to trusted automation withhold the offer.
+
+The expected SHA protects the head only. The target, approvals, policy and automation
+can still change between validation and GitHub accepting the merge. Require reviewed
+enforcement or explicit acceptance of those races and all downstream effects before
+enabling this feature. Disabling a switch cannot cancel a dispatched operation.

@@ -109,7 +109,8 @@ class GitHub:
             timeout=5,
             headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
         )
-        self._expires = self._blocked_until = 0
+        self._tokens = {}
+        self._blocked_until = 0
         self._priority_times = deque()
         self._events = OrderedDict()
         self.begin_scan()
@@ -170,14 +171,16 @@ class GitHub:
                     raise BudgetExceeded("GitHub throttling")
                 if status < 500 or method != "GET" or attempt == 3:
                     if status == 401:
-                        self._expires = 0
+                        self._tokens.clear()
                     return response
             time.sleep(random.uniform(0, 0.2 * 2**attempt))
         raise GitHubError("unreachable")
 
-    def _token(self):
+    def _token(self, *, members=False):
         now = int(time.time())
-        if self._expires <= now + 60:
+        # Keep the optional organization lookup separate from repository writes.
+        access, expires = self._tokens.get(members, (None, 0))
+        if expires <= now + 60:
             config = self.config
             assertion = jwt.encode(
                 {"iat": now - 60, "exp": now + 540, "iss": str(config["app_id"])},
@@ -188,14 +191,21 @@ class GitHub:
                 "POST",
                 f"/app/installations/{int(config['installation_id'])}/access_tokens",
                 assertion,
-                json={"repository_ids": [int(config["repo_id"])], "permissions": self.permissions},
+                json={
+                    "repository_ids": [int(config["repo_id"])],
+                    "permissions": {"members": "read"} if members else self.permissions,
+                },
             )
+            if members and response.status_code in (403, 422):
+                # The optional organization grant may be absent. Never fall back
+                # to the repository write token or suppress ordinary reminders.
+                return None
             if response.status_code != 201:
                 raise GitHubError("installation token unavailable")
             payload = response.json()
-            self._access = payload["token"]
-            self._expires = _timestamp(payload["expires_at"])
-        return self._access
+            access = payload["token"]
+            self._tokens[members] = (access, _timestamp(payload["expires_at"]))
+        return access
 
     def _get(self, path, **kwargs):
         return self._request("GET", f"/repos/{self.repo}{path}", self._token(), **kwargs)

@@ -63,7 +63,67 @@ confirmed post. Only the latest offer is valid. The Merge PR button also require
 head. A new revision requires new consent. Queues, stacks, unknown restrictions,
 incomplete evidence and changes to trusted automation withhold the offer.
 
+Approved, eligible PRs always use **Merge PR**, including those owned by admins
+or members of a review bypass team. With zero approvals and green required
+checks, **Merge on GitHub** appears in the same section only if the author has
+a verified classic review exemption. It opens the PR. No offer is created,
+and the Slack interaction is acknowledged locally. Independent review rules,
+ownership checks and the remaining policy gates still apply. GitHub evaluates
+the author's permissions again when they merge.
+
+For team exemptions the executor uses a separate installation token requesting
+only organization Members read to [check active membership](https://docs.github.com/en/rest/teams/members#get-team-membership-for-a-user)
+by organization ID, pinned team ID and the author's verified login. Review
+that organization-wide grant separately. Without access the bot cannot infer
+team bypass. Repository admins with a reviewed admin exemption do not need
+that lookup. No user token or App bypass is required.
+
 The expected SHA protects the head only. The target, approvals, policy and automation
 can still change between validation and GitHub accepting the merge. Require reviewed
 enforcement or explicit acceptance of those races and all downstream effects before
 enabling this feature. Disabling a switch cannot cancel a dispatched operation.
+
+### Required check publishers
+
+For each name in `checks`, pin `app_id` for a check run or `creator_id`
+for a commit status. Providing both requires both results. If the branch
+requires a particular App but the App publishes a commit status, use
+`{"status_app_id": 42, "creator_id": 80}` (example IDs). The first ID must
+match the branch rule's integration. The newest status must come from the
+specified Bot account and succeed. The status API does not expose an App ID,
+so independently verify the App-to-Bot mapping before approval. A same-name
+check run cannot satisfy this status requirement.
+
+### Reviewed branch exceptions
+
+By default the executor requires admin enforcement and empty bypass lists.
+A private merge manifest can pin existing non-App exceptions with all three
+fields below. The IDs and timestamp are examples.
+
+```json
+{
+  "reviewed_exceptions": {
+    "admin_exemption": true,
+    "review_team_ids": [73],
+    "deploy_key_rulesets": {"11": "2026-01-01T00:00:00Z"}
+  }
+}
+```
+
+Match the admin exemption and exact set of classic review teams. Users and
+Apps cannot be exempted. Each listed ruleset permits only the single always-on
+deploy-key entry with a null actor ID. Every effective ruleset must report
+`current_user_can_bypass` as `never` for the installation.
+
+Calculate `policy_sha256` from independently reviewed, complete protection
+and ruleset responses as described in [merge.py](src/pr_review_bot_service/merge.py).
+[GitHub can omit bypass actors for a read-only caller](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset).
+Only for a listed deploy-key exception, the executor uses the reviewed entry
+for the fingerprint when the field is absent. This relies on GitHub updating
+`updated_at` on changes. The revision, caller status and remaining policy must
+match. A visible list must match exactly. Test the installation's actual view
+before enabling merge. Keep Administration read-only and re-review drift
+instead of automatically updating the manifest.
+
+For a bot merge the exceptions never substitute for approval, required checks,
+ownership checks, author authorization or fresh consent for the displayed revision.

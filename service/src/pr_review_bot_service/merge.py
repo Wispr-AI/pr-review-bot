@@ -60,7 +60,9 @@ def _required_checks(classic, rules, approved):
             return False
     for name, source in sources:
         contexts.add(name)
-        if source not in (None, -1) and approved[name].get("app_id") != source:
+        if name not in approved or (
+            source not in (None, -1) and approved[name].get("app_id") != source
+        ):
             return False
     return bool(approved) and contexts.issubset(approved)
 
@@ -96,6 +98,75 @@ def _passing(sha, runs, statuses, checks):
     return True
 
 
+def _policy_matches(classic, rules, details, manifest):
+    enforced = classic["enforce_admins"]["enabled"]
+    reviews = classic.get("required_pull_request_reviews") or {}
+    bypass = reviews.get("bypass_pull_request_allowances") or {}
+    if "reviewed_exceptions" not in manifest:
+        if (
+            enforced is not True
+            or any(bypass.values())
+            or any(d["bypass_actors"] != [] for d in details)
+        ):
+            return False
+        return _digest([classic, rules, details]) == manifest["policy_sha256"]
+
+    exceptions = manifest["reviewed_exceptions"]
+    if not isinstance(exceptions, dict) or exceptions.keys() != {
+        "admin_exemption",
+        "review_team_ids",
+        "deploy_key_rulesets",
+    }:
+        return False
+    teams = exceptions["review_team_ids"]
+    deploy_key_rulesets = exceptions["deploy_key_rulesets"]
+    if (
+        type(enforced) is not bool
+        or type(exceptions["admin_exemption"]) is not bool
+        or exceptions["admin_exemption"] == enforced
+        or not isinstance(teams, list)
+        or not all(type(t) is int and t > 0 for t in teams)
+        or not isinstance(deploy_key_rulesets, dict)
+        or bypass.keys() != {"users", "teams", "apps"}
+        or bypass["users"] != []
+        or bypass["apps"] != []
+        or sorted(team["id"] for team in bypass["teams"]) != sorted(teams)
+    ):
+        return False
+
+    # The App must independently report no bypass on every effective ruleset.
+    # An admin reviews the complete response. A read-only token may omit the
+    # actor list, so bind that one field to the reviewed ruleset revision and
+    # still check the full privileged digest, including the expected actor.
+    evidence = []
+    seen = set()
+    for detail in details:
+        if detail.get("current_user_can_bypass") != "never":
+            return False
+        key = str(detail["id"])
+        if key in deploy_key_rulesets:
+            seen.add(key)
+            revision = deploy_key_rulesets[key]
+            if (
+                not isinstance(revision, str)
+                or not revision
+                or detail.get("updated_at") != revision
+            ):
+                return False
+            expected = [{"actor_type": "DeployKey", "actor_id": None, "bypass_mode": "always"}]
+            if "bypass_actors" not in detail:
+                detail = dict(detail, bypass_actors=expected)
+        else:
+            expected = []
+        if detail.get("bypass_actors") != expected:
+            return False
+        evidence.append(detail)
+    return (
+        seen == deploy_key_rulesets.keys()
+        and _digest([classic, rules, evidence]) == manifest["policy_sha256"]
+    )
+
+
 class MergeGitHub(GitHub):
     permissions: ClassVar = {
         **GitHub.permissions,
@@ -119,24 +190,14 @@ class MergeGitHub(GitHub):
         details = []
         for ident in sorted({r["ruleset_id"] for r in rules}):
             detail = self._read(f"/rulesets/{_id(ident)}", includes_parents="true")
-            if (
-                detail["id"] != ident
-                or detail["enforcement"] != "active"
-                or detail["bypass_actors"] != []
-            ):
+            if detail["id"] != ident or detail["enforcement"] != "active":
                 return False
             details.append(detail)
         if (
-            _digest([classic, rules, details]) != manifest["policy_sha256"]
-            or classic["enforce_admins"]["enabled"] is not True
+            not _policy_matches(classic, rules, details, manifest)
             or classic.get("lock_branch", {}).get("enabled")
             or not _required_checks(classic, rules, manifest["checks"])
         ):
-            return False
-        bypass = (classic.get("required_pull_request_reviews") or {}).get(
-            "bypass_pull_request_allowances"
-        ) or {}
-        if any(bypass.values()):
             return False
         restrictions = classic.get("restrictions")
         if restrictions is not None and (

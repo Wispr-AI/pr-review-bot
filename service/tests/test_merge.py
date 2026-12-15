@@ -281,3 +281,168 @@ def test_missing_merge_evidence_is_distinct_from_a_negative_decision(setup, prob
     with pytest.raises(GitHubError):
         gh.merge_ready(snapshot)
     assert not p.writes
+
+
+RULESET = "/rulesets/11"
+UPDATED = "2026-01-01T00:00:00Z"
+
+
+def reviewed_policy(setup):
+    p, gh, snapshot, manifest, path = setup
+    p.data[CLASSIC]["enforce_admins"]["enabled"] = False
+    p.data[CLASSIC]["required_pull_request_reviews"] = {
+        "required_approving_review_count": 1,
+        "bypass_pull_request_allowances": {"apps": [], "users": [], "teams": [{"id": 73}]},
+    }
+    p.data[RULESET].update(
+        current_user_can_bypass="never",
+        updated_at=UPDATED,
+        bypass_actors=[{"actor_type": "DeployKey", "actor_id": None, "bypass_mode": "always"}],
+    )
+    manifest["reviewed_exceptions"] = {
+        "admin_exemption": True,
+        "review_team_ids": [73],
+        "deploy_key_rulesets": {"11": UPDATED},
+    }
+    pin_policy(p, manifest, path)
+    return setup
+
+
+def pin_policy(p, manifest, path):
+    manifest["policy_sha256"] = digest([p.data[CLASSIC], p.data[RULES], [p.data[RULESET]]])
+    path.write_text(json.dumps(manifest))
+
+
+@pytest.mark.parametrize("redacted", [False, True])
+def test_reviewed_non_app_exceptions_allow_squash(setup, redacted):
+    p, gh, snapshot, _, _ = reviewed_policy(setup)
+    if redacted:
+        del p.data[RULESET]["bypass_actors"]
+    assert gh.merge_ready(snapshot)
+    assert gh.merge(snapshot) == "req"
+    assert p.writes == [(PULL + "/merge", {"sha": SHA, "merge_method": "squash"})]
+    assert all(scope["permissions"]["administration"] == "read" for scope in p.token_scopes)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "no_opt_in",
+        "unreviewed_admin",
+        "unknown_exception",
+        "other_team",
+        "extra_team",
+        "app",
+        "user",
+        "integration",
+        "other_mode",
+        "role_bypass",
+        "can_bypass",
+        "missing_capability",
+        "hidden_changed",
+        "hidden_unpinned",
+        "hidden_unknown",
+        "changed_date",
+        "missing_teams",
+        "missing_actors",
+        "disabled_admin_changed",
+        "bad_team_id",
+        "wrong_ruleset_id",
+        "review_lost",
+        "failed_check",
+        "drift",
+    ],
+)
+def test_reviewed_exceptions_do_not_relax_other_controls(setup, problem):
+    p, gh, snapshot, manifest, path = reviewed_policy(setup)
+    exceptions = manifest["reviewed_exceptions"]
+    bypass = p.data[CLASSIC]["required_pull_request_reviews"]["bypass_pull_request_allowances"]
+    detail = p.data[RULESET]
+    actor = detail["bypass_actors"][0]
+    match problem:
+        case "no_opt_in":
+            del manifest["reviewed_exceptions"]
+        case "unreviewed_admin":
+            exceptions["admin_exemption"] = False
+        case "unknown_exception":
+            exceptions["apps"] = [9]
+        case "other_team":
+            bypass["teams"] = [{"id": 74}]
+        case "extra_team":
+            bypass["teams"].append({"id": 74})
+        case "bad_team_id":
+            exceptions["review_team_ids"] = [True]
+            bypass["teams"] = [{"id": 1}]
+        case "app":
+            bypass["apps"] = [{"id": 9}]
+        case "user":
+            bypass["users"] = [{"id": 4}]
+        case "integration":
+            actor.update(actor_type="Integration", actor_id=9)
+        case "role_bypass":
+            actor.update(actor_type="RepositoryRole", actor_id=5)
+        case "other_mode":
+            actor["bypass_mode"] = "pull_request"
+        case "can_bypass":
+            detail["current_user_can_bypass"] = "always"
+        case "missing_capability":
+            del detail["current_user_can_bypass"]
+        case "hidden_changed":
+            del detail["bypass_actors"]
+            detail["updated_at"] = "2026-02-01T00:00:00Z"
+        case "hidden_unpinned":
+            del detail["bypass_actors"]
+            exceptions["deploy_key_rulesets"] = {}
+        case "hidden_unknown":
+            del detail["bypass_actors"]
+            del detail["current_user_can_bypass"]
+        case "changed_date":
+            detail["updated_at"] = "2026-02-01T00:00:00Z"
+        case "missing_teams":
+            del bypass["teams"]
+        case "missing_actors":
+            detail["bypass_actors"] = None
+        case "disabled_admin_changed":
+            p.data[CLASSIC]["enforce_admins"]["enabled"] = True
+        case "wrong_ruleset_id":
+            exceptions["deploy_key_rulesets"] = {"12": UPDATED}
+        case "review_lost":
+            p.data[REVIEWS].append(review("DISMISSED"))
+        case "failed_check":
+            p.data[CHECKS]["check_runs"][0]["conclusion"] = "failure"
+        case "drift":
+            del detail["bypass_actors"]
+            detail["name"] = "changed"
+    # Even a fresh policy hash cannot approve a different class of bypass.
+    if problem in {"drift", "hidden_changed", "hidden_unpinned", "hidden_unknown"}:
+        path.write_text(json.dumps(manifest))
+    else:
+        pin_policy(p, manifest, path)
+    with pytest.raises(Rejected):
+        gh.merge(snapshot)
+    assert not p.writes
+
+
+def test_click_rechecks_app_bypass_after_offer(setup):
+    p, gh, snapshot, _, _ = reviewed_policy(setup)
+    assert gh.merge_ready(snapshot)
+    p.data[RULESET]["current_user_can_bypass"] = "pull_requests_only"
+    with pytest.raises(Rejected):
+        gh.merge(snapshot)
+    assert not p.writes
+
+
+def test_reviewed_exceptions_still_require_every_ruleset_check(setup):
+    p, gh, snapshot, manifest, path = reviewed_policy(setup)
+    p.data[RULES][0]["parameters"]["required_status_checks"].append(
+        {"context": "ownership", "integration_id": 42}
+    )
+    pin_policy(p, manifest, path)
+    assert not gh.merge_ready(snapshot)
+    manifest["checks"]["ownership"] = {"app_id": 42}
+    path.write_text(json.dumps(manifest))
+    assert not gh.merge_ready(snapshot)
+    p.data[CHECKS]["check_runs"].append(dict(p.data[CHECKS]["check_runs"][0], name="ownership"))
+    p.data[CHECKS]["total_count"] = 2
+    assert gh.merge_ready(snapshot)
+    assert not p.writes

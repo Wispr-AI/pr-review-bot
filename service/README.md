@@ -67,3 +67,37 @@ The expected SHA protects the head only. The target, approvals, policy and autom
 can still change between validation and GitHub accepting the merge. Require reviewed
 enforcement or explicit acceptance of those races and all downstream effects before
 enabling this feature. Disabling a switch cannot cancel a dispatched operation.
+
+### Reviewed branch exceptions
+
+By default the executor requires admin enforcement and empty bypass lists.
+A private merge manifest can pin existing non-App exceptions with all three
+fields below. The IDs and timestamp are examples.
+
+```json
+{
+  "reviewed_exceptions": {
+    "admin_exemption": true,
+    "review_team_ids": [73],
+    "deploy_key_rulesets": {"11": "2026-01-01T00:00:00Z"}
+  }
+}
+```
+
+Match the admin exemption and exact set of classic review teams. Users and
+Apps cannot be exempted. Each listed ruleset permits only the single always-on
+deploy-key entry with a null actor ID. Every effective ruleset must report
+`current_user_can_bypass` as `never` for the installation.
+
+Calculate `policy_sha256` from independently reviewed, complete protection
+and ruleset responses as described in [merge.py](src/pr_review_bot_service/merge.py).
+[GitHub can omit bypass actors for a read-only caller](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset).
+Only for a listed deploy-key exception, the executor uses the reviewed entry
+for the fingerprint when the field is absent. This relies on GitHub updating
+`updated_at` on changes. The revision, caller status and remaining policy must
+match. A visible list must match exactly. Test the installation's actual view
+before enabling merge. Keep Administration read-only and re-review drift
+instead of automatically updating the manifest.
+
+The exceptions never substitute for an approval, required checks, ownership
+checks, author authorization or fresh consent for the displayed revision.

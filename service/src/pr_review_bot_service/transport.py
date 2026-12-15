@@ -91,6 +91,7 @@ class Transport:
         self.call = call
         self.stop = stop
         self.verified = Event()
+        self.throttles = self.admission_ms = 0
         self.posts = deque()
         self.channels = {}
         self.paused_until = self.users_paused_until = 0.0
@@ -116,10 +117,13 @@ class Transport:
             return
         if data is None:
             return
+        started = time.monotonic_ns()
         try:
             result = self.call("admit_action", data)
         except (OSError, ValueError):
             return  # No ACK on a lost reply. Redelivery is deduplicated in SQLite.
+        finally:
+            self.admission_ms = (time.monotonic_ns() - started) // 1_000_000
         if result.get("status") in ("accepted", "duplicate", "refused"):
             socket.send_socket_mode_response({"envelope_id": data["envelope_id"]})
 
@@ -128,8 +132,19 @@ class Transport:
             return _active(self.web, self.config["team"], user)
         except SlackApiError as error:
             if error.response.status_code == 429:
+                self.throttles += 1
                 self.users_paused_until = time.monotonic() + _retry_after(error)
             raise
+
+    def health(self, connected: bool) -> None:
+        self.call(
+            "health",
+            {
+                "connected": connected,
+                "slack_throttles": self.throttles,
+                "admission_ms": self.admission_ms,
+            },
+        )
 
     def step(self) -> None:
         job = self.call("claim_notification", {k: self.config[k] for k in ("team", "app")})
@@ -210,6 +225,8 @@ class Transport:
         except SlackApiError as error:
             response = error.response
             if response.status_code == 429:
+                if time.monotonic() >= self.users_paused_until:
+                    self.throttles += 1
                 delay = _retry_after(error)
                 self.paused_until = time.monotonic() + delay
                 return {"result": "retry", "retry_after": delay}
@@ -262,7 +279,7 @@ def run(config: dict, call: Call, stop: Event) -> None:
         socket.connect()
         while not stop.is_set():
             connected = socket.is_connected() and bridge.verified.is_set()
-            call("health", {"connected": connected})
+            bridge.health(connected)
             if connected and not stop.is_set():
                 bridge.step()
             stop.wait(0.5)
@@ -271,4 +288,4 @@ def run(config: dict, call: Call, stop: Event) -> None:
     finally:
         bridge.verified.clear()
         socket.close()
-        call("health", {"connected": False})
+        bridge.health(False)

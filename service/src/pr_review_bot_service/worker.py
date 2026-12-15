@@ -228,8 +228,8 @@ class Worker:
             self.stop.wait(0.25)
 
 
-def heartbeat(cfg, call):
+def heartbeat(cfg, call, github_throttles):
     path = Path(cfg["heartbeat_path"])
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(call("metrics")))
+    tmp.write_text(json.dumps(dict(call("metrics"), github_throttles=github_throttles)))
     tmp.replace(path)

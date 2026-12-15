@@ -121,7 +121,10 @@ def test_fixed_protocol_and_clock(env):  # noqa: F811
 
     db, _, _ = env
     data = dict(
-        v=1, op="health", data={"connected": True}, deadline=time.monotonic_ns() + 1_000_000_000
+        v=1,
+        op="health",
+        data={"connected": True, "slack_throttles": 2, "admission_ms": 30},
+        deadline=time.monotonic_ns() + 1_000_000_000,
     )
     assert ipc.dispatch(db, data)["connected"]
     for mutation in (
@@ -243,3 +246,26 @@ def test_incomplete_round_survives_budget_pause_and_restart(env):  # noqa: F811
         assert db.control()["last_sweep"] == db.now()
     finally:
         db.close()
+
+
+def test_heartbeat_contains_only_bounded_operational_values(env, tmp_path):  # noqa: F811
+    from pr_review_bot_service.worker import heartbeat
+
+    db, now, cfg = env
+    now[0] += 1
+    db.health(dict(connected=True, admission_ms=20, slack_throttles=7))
+    msg = deliver(db, [snapshot()])
+    db.admit(click(msg))
+    now[0] += 3
+    assert db.metrics()["oldest_seconds"] == 3
+    db.transition(db.next_action()[0], "rejected", "stale")
+    cfg["heartbeat_path"] = tmp_path / "heartbeat.json"
+    heartbeat(cfg, lambda *a: invoke(db, *a), 4)
+    report = json.loads(cfg["heartbeat_path"].read_text())
+    assert report["rejected"] == 1 and report["oldest_seconds"] == 0
+    assert (report["github_throttles"], report["slack_throttles"], report["admission_ms"]) == (
+        4,
+        7,
+        20,
+    )
+    assert all(isinstance(v, (int, bool)) or v is None for v in report.values())

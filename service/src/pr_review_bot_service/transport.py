@@ -41,18 +41,19 @@ def _click(config: dict, event: dict) -> dict | None:
     data = {
         "envelope_id": event["envelope_id"],
         "kind": action["action_id"],
-        "offer_id": action["value"],
         "app": payload["api_app_id"],
         "team": payload["team"]["id"],
         "user": payload["user"]["id"],
         "channel": container["channel_id"],
         "ts": container["message_ts"],
     }
+    if data["kind"] != "open_github":
+        data["offer_id"] = action["value"]
     if (
         all(isinstance(v, str) and 0 < len(v) <= 255 for v in data.values())
         and payload["type"] == "block_actions"
         and action["type"] == "button"
-        and data["kind"] in SECTIONS
+        and (data["kind"] in SECTIONS or data["kind"] == "open_github")
         and data["app"] == config["app"]
         and data["team"] == config["team"] == payload["user"]["team_id"]
         and container["type"] == "message"
@@ -116,6 +117,10 @@ class Transport:
         except (KeyError, ValueError, TypeError):
             return
         if data is None:
+            return
+        if data["kind"] == "open_github":
+            # URL buttons still deliver a Slack interaction. Never forward it to the executor.
+            socket.send_socket_mode_response({"envelope_id": data["envelope_id"]})
             return
         started = time.monotonic_ns()
         try:

@@ -193,14 +193,39 @@ class MergeGitHub(GitHub):
         "administration": "read",
     }
 
-    def _permitted(self, user):
+    def _permission(self, user):
         login = quote(user["login"], safe="")
         data = self._read(f"/collaborators/{login}/permission")
-        return data["permission"] in ("write", "admin", "maintain") and _id(
-            data["user"]["id"]
-        ) == _id(user["id"])
+        if _id(data["user"]["id"]) != _id(user["id"]):
+            return None
+        return data["permission"]
 
-    def _policy(self, pull, manifest):
+    def _author_bypass(self, repo, user, permission, exceptions):
+        if permission == "admin" and exceptions.get("admin_exemption") is True:
+            return True
+        teams = exceptions.get("review_team_ids", [])
+        if not teams or repo["owner"]["type"] != "Organization":
+            return False
+        org = _id(repo["owner"]["id"])
+        login = quote(user["login"], safe="")
+        access = self._token(members=True)
+        if not access:
+            return False
+        for team in teams:
+            response = self._request(
+                "GET",
+                f"/organizations/{org}/team/{_id(team)}/memberships/{login}",
+                access,
+            )
+            if response.status_code in (403, 404):
+                continue
+            if response.status_code != 200:
+                raise GitHubError("team membership unavailable")
+            if response.json()["state"] == "active":
+                return True
+        return False
+
+    def _policy(self, pull, manifest, repo, *, link_only):
         branch = quote(manifest["base"], safe="")
         classic = self._read(f"/branches/{branch}/protection")
         rules = list(self._pages(f"/rules/branches/{branch}"))
@@ -222,7 +247,31 @@ class MergeGitHub(GitHub):
             or int(self.config["app_id"]) not in [a["id"] for a in restrictions["apps"]]
         ):
             return False
-        return self._permitted(pull["user"])
+        permission = self._permission(pull["user"])
+        if permission not in ("write", "admin", "maintain"):
+            return False
+        if not link_only:
+            return True
+        # The author's classic review exemption cannot waive independent rules.
+        reviews = classic.get("required_pull_request_reviews") or {}
+        if (
+            not reviews.get("required_approving_review_count")
+            or classic.get("required_conversation_resolution", {}).get("enabled")
+            or any(
+                rule["type"] == "pull_request"
+                and (
+                    rule["parameters"]["required_approving_review_count"] != 0
+                    or rule["parameters"].get("require_code_owner_review")
+                    or rule["parameters"].get("require_last_push_approval")
+                    or rule["parameters"].get("required_review_thread_resolution")
+                )
+                for rule in rules
+            )
+        ):
+            return False
+        return self._author_bypass(
+            repo, pull["user"], permission, manifest.get("reviewed_exceptions", {})
+        )
 
     def _covered(self, pull, manifest):
         allowed, trusted = manifest["allowed_paths"], manifest["trusted_paths"]
@@ -283,7 +332,7 @@ class MergeGitHub(GitHub):
                 return _passing(sha, runs, statuses, manifest["checks"])
         return False
 
-    def _direct(self, pull):
+    def _direct(self, pull, *, link_only):
         query = """query($id: ID!) {
           node(id: $id) { ... on PullRequest {
             id headRefOid baseRefOid reviewDecision stack { id } mergeQueue { id }
@@ -308,26 +357,33 @@ class MergeGitHub(GitHub):
             and node["baseRefOid"] == pull["base"]["sha"]
             and node["stack"] is None
             and node["mergeQueue"] is None
-            and node["reviewDecision"] in (None, "APPROVED")
+            and node["reviewDecision"]
+            in ((None, "REVIEW_REQUIRED") if link_only else (None, "APPROVED"))
         )
 
-    def _approved(self, snapshot):
+    def _review_matches(self, snapshot, *, link_only):
         reviews = self._pages(f"/pulls/{snapshot['number']}/reviews")
         reviewers = effective_reviewers(
             reviews, snapshot["author"], self.config.get("approved_bot_ids", [])
         )
+        if link_only:
+            return reviewers == {}
         return bool(reviewers) and any(
-            user["type"] == "Bot" or self._permitted(user) for user in reviewers.values()
+            user["type"] == "Bot" or self._permission(user) in ("write", "admin", "maintain")
+            for user in reviewers.values()
         )
 
     @staticmethod
-    def _matches_pull(pull, snapshot):
+    def _matches_pull(pull, snapshot, *, link_only):
         return (
             pull["state"] == "open"
             and pull["draft"] is False
             and pull["auto_merge"] is None
             and pull["mergeable"] is True
-            and pull["mergeable_state"] == "clean"
+            and (
+                pull["mergeable_state"] == "clean"
+                or (link_only and pull["mergeable_state"] == "blocked")
+            )
             and _id(pull["user"]["id"]) == snapshot["author"]
             and pull["node_id"] == snapshot["node_id"]
             and pull["head"]["sha"] == snapshot["head"]
@@ -338,7 +394,7 @@ class MergeGitHub(GitHub):
             )
         )
 
-    def _prove(self, snapshot):
+    def _prove(self, snapshot, *, link_only):
         path = Path(self.config["merge_manifest_file"])
         manifest = json.loads(path.read_text())
         if (
@@ -352,35 +408,45 @@ class MergeGitHub(GitHub):
         ):
             return False
         pull = self._pull(snapshot["number"])
-        if not self._matches_pull(pull, snapshot):
+        if not self._matches_pull(pull, snapshot, link_only=link_only):
             return False
         repo = self._read("")
         if (
             repo["allow_squash_merge"] is not True
             or _id(repo["id"]) != manifest["repo_id"]
-            or not self._policy(pull, manifest)
+            or not self._policy(pull, manifest, repo, link_only=link_only)
             or not self._covered(pull, manifest)
             or not self._checks(pull, manifest)
-            or not self._approved(snapshot)
-            or not self._direct(pull)
+            or not self._review_matches(snapshot, link_only=link_only)
+            or not self._direct(pull, link_only=link_only)
         ):
             return False
         # The merge endpoint atomically binds only the head. Restrict the
         # remaining races operationally and recheck mutable inputs last.
         final = self._pull(snapshot["number"])
         return (
-            self._matches_pull(final, snapshot)
+            self._matches_pull(final, snapshot, link_only=link_only)
+            and final["user"]["login"] == pull["user"]["login"]
             and final["base"]["sha"] == pull["base"]["sha"]
             and final["merge_commit_sha"] == pull["merge_commit_sha"]
             and json.loads(path.read_text()) == manifest
             and manifest["expires_at"] > time.time()
         )
 
+    def github_ready(self, snapshot):
+        # Link only. Never use this result for write authorization.
+        if not snapshot["open"] or snapshot["draft"] or snapshot["approvals"] != 0:
+            return False
+        return self._ready(snapshot, link_only=True)
+
     def merge_ready(self, snapshot):
         if not snapshot["open"] or snapshot["draft"] or not snapshot["approvals"]:
             return False
+        return self._ready(snapshot, link_only=False)
+
+    def _ready(self, snapshot, *, link_only):
         try:
-            return self._prove(snapshot)
+            return self._prove(snapshot, link_only=link_only)
         except BudgetExceeded:
             raise
         except (

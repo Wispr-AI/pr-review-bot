@@ -63,6 +63,21 @@ confirmed post. Only the latest offer is valid. The Merge PR button also require
 head. A new revision requires new consent. Queues, stacks, unknown restrictions,
 incomplete evidence and changes to trusted automation withhold the offer.
 
+Approved, eligible PRs always use **Merge PR**, including those owned by admins
+or members of a review bypass team. With zero approvals and green required
+checks, **Merge on GitHub** appears in the same section only if the author has
+a verified classic review exemption. It opens the PR. No offer is created,
+and the Slack interaction is acknowledged locally. Independent review rules,
+ownership checks and the remaining policy gates still apply. GitHub evaluates
+the author's permissions again when they merge.
+
+For team exemptions the executor uses a separate installation token requesting
+only organization Members read to [check active membership](https://docs.github.com/en/rest/teams/members#get-team-membership-for-a-user)
+by organization ID, pinned team ID and the author's verified login. Review
+that organization-wide grant separately. Without access the bot cannot infer
+team bypass. Repository admins with a reviewed admin exemption do not need
+that lookup. No user token or App bypass is required.
+
 The expected SHA protects the head only. The target, approvals, policy and automation
 can still change between validation and GitHub accepting the merge. Require reviewed
 enforcement or explicit acceptance of those races and all downstream effects before
@@ -110,5 +125,5 @@ match. A visible list must match exactly. Test the installation's actual view
 before enabling merge. Keep Administration read-only and re-review drift
 instead of automatically updating the manifest.
 
-The exceptions never substitute for an approval, required checks, ownership
-checks, author authorization or fresh consent for the displayed revision.
+For a bot merge the exceptions never substitute for approval, required checks,
+ownership checks, author authorization or fresh consent for the displayed revision.

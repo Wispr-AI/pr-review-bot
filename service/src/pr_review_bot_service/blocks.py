@@ -36,7 +36,7 @@ def _text(text: str) -> dict:
 
 
 def _detail(row: dict) -> str:
-    if row["kind"] == "merge":
+    if row["kind"] in ("merge", "github"):
         return f"`{row['head'][:8]}`"
     start = row["ready_since"]
     fallback = datetime.fromtimestamp(start, UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -55,7 +55,16 @@ def _row(row: dict, section: Section) -> tuple[dict, str]:
     label = f"#{number} {escape(title, quote=False)}"
     line = f"<{url}|{label}> · {_detail(row)}"
     block = {"type": "section"}
-    if row["status"] == "active" and row["offer_id"]:
+    # A GitHub link has no executor offer. Retired links lose their button.
+    if row["kind"] == "github" and row["status"] == "inactive" and not row["offer_id"]:
+        result = "Merge on GitHub"
+        block["accessory"] = {
+            "type": "button",
+            "action_id": "open_github",
+            "url": url,
+            "text": _text(result),
+        }
+    elif row["kind"] != "github" and row["status"] == "active" and row["offer_id"]:
         button = {
             "type": "button",
             "action_id": row["kind"],
@@ -82,11 +91,15 @@ def _row(row: dict, section: Section) -> tuple[dict, str]:
 
 
 def render(rows: list[dict]) -> dict:
-    if not 1 <= len(rows) <= 20 or any(r["kind"] not in SECTIONS for r in rows):
+    if not 1 <= len(rows) <= 20 or any(
+        r["kind"] not in SECTIONS and r["kind"] != "github" for r in rows
+    ):
         raise ValueError("Invalid notification group")
     blocks, fallback = [], []
     for kind, section in SECTIONS.items():
-        group = [r for r in rows if r["kind"] == kind]
+        group = [
+            r for r in rows if r["kind"] == kind or (kind == "merge" and r["kind"] == "github")
+        ]
         if not group:
             continue
         heading = f"{section.heading} ({len(group)})"

@@ -506,3 +506,135 @@ def test_app_bound_commit_status(setup, problem):
         with pytest.raises(Rejected):
             gh.merge(snapshot)
         assert not p.writes
+
+
+MEMBERSHIP = "/organizations/55/team/73/memberships/dev"
+
+
+def unapproved(setup):
+    p, gh, _, manifest, path = reviewed_policy(setup)
+    p.data[""]["owner"] = {"id": 55, "type": "Organization"}
+    p.pull["mergeable_state"] = "blocked"
+    p.data[REVIEWS] = []
+    p.data["/graphql"]["data"]["node"]["reviewDecision"] = "REVIEW_REQUIRED"
+    p.data[MEMBERSHIP] = {"state": "active", "role": "member"}
+    return p, gh, gh.snapshot(8), manifest, path
+
+
+@pytest.mark.parametrize("actor", ["admin", "team"])
+def test_green_bypass_is_only_a_link(setup, actor):
+    p, gh, pr, _, _ = unapproved(setup)
+    if actor == "admin":
+        p.data[ACTOR]["permission"] = "admin"
+    assert gh.github_ready(pr)
+    assert (MEMBERSHIP in p.requests) == (actor == "team")
+    if actor == "team":
+        assert p.token_scopes[-1] == {"repository_ids": [5], "permissions": {"members": "read"}}
+    assert not gh.merge_ready(pr)
+    with pytest.raises(Rejected):
+        gh.merge(pr)
+    assert not p.writes
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "pending",
+        "not_member",
+        "read_only",
+        "different_user",
+        "missing",
+        "failed",
+        "approval",
+        "unknown",
+        "changes",
+        "approved_during_scan",
+        "draft",
+        "behind",
+        "conflict",
+        "policy_drift",
+        "unreviewed_team",
+        "queue",
+        "stale",
+        "other_ruleset_review",
+        "no_admin_exemption",
+    ],
+)
+def test_github_link_requires_green_unapproved_and_verified_bypass(setup, problem):
+    import httpx
+
+    p, gh, pr, manifest, path = unapproved(setup)
+    node = p.data["/graphql"]["data"]["node"]
+    match problem:
+        case "pending":
+            p.data[MEMBERSHIP]["state"] = "pending"
+        case "not_member":
+            p.data[MEMBERSHIP] = lambda _: httpx.Response(404)
+        case "read_only":
+            p.data[ACTOR]["permission"] = "read"
+        case "different_user":
+            p.data[ACTOR]["user"]["id"] = 44
+        case "missing":
+            p.data[STATUSES] = []
+        case "failed":
+            p.data[CHECKS]["check_runs"][0]["conclusion"] = "failure"
+        case "approval":
+            pr["approvals"] = 1
+        case "unknown":
+            pr["approvals"] = None
+        case "changes":
+            node["reviewDecision"] = "CHANGES_REQUESTED"
+        case "approved_during_scan":
+            p.data[REVIEWS] = [review("APPROVED")]
+        case "draft":
+            p.pull["draft"] = True
+        case "behind":
+            p.pull["mergeable_state"] = "behind"
+        case "conflict":
+            p.pull["mergeable"] = False
+        case "policy_drift":
+            p.data[CLASSIC]["extra"] = True
+        case "unreviewed_team":
+            manifest["reviewed_exceptions"]["review_team_ids"] = [999]
+            path.write_text(json.dumps(manifest))
+        case "queue":
+            node["mergeQueue"] = {"id": "Q"}
+        case "stale":
+            node["headRefOid"] = "e" * 40
+        case "other_ruleset_review":
+            p.data[RULES].append(
+                {
+                    "type": "pull_request",
+                    "ruleset_id": 11,
+                    "parameters": {"required_approving_review_count": 1},
+                }
+            )
+            pin_policy(p, manifest, path)
+        case "no_admin_exemption":
+            p.data[ACTOR]["permission"] = "admin"
+            p.data[CLASSIC]["enforce_admins"]["enabled"] = True
+            manifest["reviewed_exceptions"]["admin_exemption"] = False
+            p.data[MEMBERSHIP] = lambda _: httpx.Response(404)
+            pin_policy(p, manifest, path)
+    assert not gh.github_ready(pr)
+    assert not p.writes
+
+
+def test_approved_admin_still_gets_normal_merge(setup):
+    p, gh, pr, _, _ = reviewed_policy(setup)
+    p.data[ACTOR]["permission"] = "admin"
+    assert gh.merge_ready(pr)
+    assert not gh.github_ready(pr)
+    assert MEMBERSHIP not in p.requests
+
+
+def test_denied_membership_never_creates_link_or_breaks_repository_token(setup):
+    import httpx
+
+    p, gh, pr, _, _ = unapproved(setup)
+    p.data[MEMBERSHIP] = lambda _: httpx.Response(403)
+    assert not gh.github_ready(pr)
+    assert gh.snapshot(8)["author"] == "1"
+    assert len(p.token_scopes) == 2
+    assert "members" not in p.token_scopes[0]["permissions"]
+    assert not p.writes

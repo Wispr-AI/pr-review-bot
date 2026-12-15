@@ -338,3 +338,15 @@ def test_gate_change_after_membership_check_blocks_post(bridge):
     bridge.step()
     bridge.web.chat_postMessage.assert_not_called()
     assert bridge.call.call_args.args[1]["result"] == "retry"
+
+
+def test_github_link_acknowledges_without_admitting_an_action(bridge):
+    client = Mock()
+    event = envelope()
+    event["payload"]["actions"] = [
+        {"type": "button", "action_id": "open_github", "url": ROW["url"]}
+    ]
+    bridge.receive(client, event, json.dumps(event))
+    client.send_socket_mode_response.assert_called_once_with({"envelope_id": "e1"})
+    bridge.call.assert_not_called()
+    assert not bridge.web.mock_calls
